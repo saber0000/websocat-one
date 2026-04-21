@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebSocket -> TCP (MSSQL) Test</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #1a1a2e;
+            color: #eee;
+        }
+        h1 {
+            color: #00d4ff;
+            border-bottom: 2px solid #00d4ff;
+            padding-bottom: 10px;
+        }
+        .config {
+            background: #16213e;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+        }
+        .config code {
+            color: #00ff88;
+        }
+        .status-box {
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            font-weight: bold;
+        }
+        .status-disconnected { background: #e74c3c; }
+        .status-connecting { background: #f39c12; }
+        .status-connected { background: #27ae60; }
+        .status-error { background: #c0392b; }
+        .controls {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+            flex-wrap: wrap;
+        }
+        button {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+            font-weight: bold;
+            transition: all 0.3s;
+        }
+        button:hover { opacity: 0.8; }
+        .btn-connect { background: #27ae60; color: white; }
+        .btn-disconnect { background: #e74c3c; color: white; }
+        .btn-send { background: #3498db; color: white; }
+        .btn-clear { background: #7f8c8d; color: white; }
+        .btn-tds { background: #9b59b6; color: white; }
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+        .input-group {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+        input, select {
+            padding: 10px;
+            border: 1px solid #333;
+            border-radius: 5px;
+            background: #16213e;
+            color: #eee;
+            font-size: 14px;
+        }
+        input { flex: 1; }
+        .log-container {
+            background: #0f0f23;
+            border: 1px solid #333;
+            border-radius: 8px;
+            padding: 15px;
+            height: 400px;
+            overflow-y: auto;
+            font-family: 'Consolas', 'Monaco', monospace;
+            font-size: 13px;
+        }
+        .log-entry {
+            margin-bottom: 5px;
+            padding: 5px 10px;
+            border-radius: 3px;
+        }
+        .log-info { color: #3498db; }
+        .log-success { color: #27ae60; }
+        .log-error { color: #e74c3c; }
+        .log-warn { color: #f39c12; }
+        .log-data { color: #9b59b6; background: #1a1a2e; }
+        .log-send { color: #00ff88; }
+        .log-recv { color: #ff6b6b; }
+        .timestamp {
+            color: #666;
+            margin-right: 10px;
+        }
+        .hex-display {
+            font-size: 11px;
+            word-break: break-all;
+            background: #0a0a15;
+            padding: 5px;
+            margin-top: 5px;
+            border-radius: 3px;
+        }
+        .info-box {
+            background: #16213e;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            border-left: 4px solid #00d4ff;
+        }
+        .info-box h3 {
+            margin-top: 0;
+            color: #00d4ff;
+        }
+    </style>
+</head>
+<body>
+    <h1>WebSocket -> TCP (MSSQL) Connection Test</h1>
+    
+    <div class="config">
+        <strong>Current Config:</strong><br>
+        <code>ws://localhost:8080</code> -> <code>127.0.0.1:1433 (MSSQL)</code><br>
+        <code>filter ws2tcp ws2tcp binary</code> (WebSocket frames -> raw TCP)
+    </div>
+
+    <div id="status" class="status-box status-disconnected">
+        Status: Disconnected
+    </div>
+
+    <div class="controls">
+        <button id="btnConnect" class="btn-connect" onclick="connect()">Connect</button>
+        <button id="btnDisconnect" class="btn-disconnect" onclick="disconnect()" disabled>Disconnect</button>
+        <button class="btn-clear" onclick="clearLog()">Clear Log</button>
+    </div>
+
+    <div class="input-group">
+        <input type="text" id="wsUrl" value="ws://localhost:8080" placeholder="WebSocket URL">
+        <select id="sendMode">
+            <option value="text">Text</option>
+            <option value="hex">Hex</option>
+            <option value="tds">TDS Prelogin</option>
+        </select>
+    </div>
+
+    <div class="input-group">
+        <input type="text" id="sendData" placeholder="Data to send (text or hex bytes)">
+        <button id="btnSend" class="btn-send" onclick="sendData()" disabled>Send</button>
+    </div>
+
+    <div class="controls">
+        <button class="btn-tds" onclick="sendTDSPrelogin()">Send TDS Prelogin Packet</button>
+    </div>
+
+    <div class="info-box">
+        <h3>TDS Protocol Info</h3>
+        <p>MSSQL uses TDS (Tabular Data Stream) protocol. Click "Send TDS Prelogin Packet" to test.</p>
+        <p><strong>Note:</strong> MSSQL server must be running on 127.0.0.1:1433</p>
+    </div>
+
+    <div class="log-container" id="logContainer"></div>
+
+    <script>
+        let ws = null;
+        let recvCount = 0;
+        let sendCount = 0;
+
+        function log(message, type = 'info', data = null) {
+            const container = document.getElementById('logContainer');
+            const entry = document.createElement('div');
+            entry.className = `log-entry log-${type}`;
+            
+            const time = new Date().toLocaleTimeString('en-US', { hour12: false });
+            let html = `<span class="timestamp">[${time}]</span>${message}`;
+            
+            if (data) {
+                const hexStr = arrayToHex(data);
+                const asciiStr = arrayToAscii(data);
+                html += `<div class="hex-display">Hex: ${hexStr}<br>ASCII: ${asciiStr}</div>`;
+            }
+            
+            entry.innerHTML = html;
+            container.appendChild(entry);
+            container.scrollTop = container.scrollHeight;
+            console.log(`[${type}] ${message}`, data || '');
+        }
+
+        function arrayToHex(arr) {
+            return Array.from(arr).map(b => b.toString(16).padStart(2, '0')).join(' ');
+        }
+
+        function arrayToAscii(arr) {
+            return Array.from(arr).map(b => (b >= 32 && b <= 126) ? String.fromCharCode(b) : '.').join('');
+        }
+
+        function updateStatus(status, text) {
+            const statusBox = document.getElementById('status');
+            statusBox.className = `status-box status-${status}`;
+            statusBox.textContent = `Status: ${text}`;
+        }
+
+        function connect() {
+            const url = document.getElementById('wsUrl').value;
+            
+            log(`Starting connection to ${url}...`, 'info');
+            log(`WebSocket supported: ${'WebSocket' in window}`, 'info');
+            log(`URL protocol: ${url.startsWith('ws://') ? 'ws (non-TLS)' : url.startsWith('wss://') ? 'wss (TLS)' : 'unknown'}`, 'info');
+            
+            updateStatus('connecting', 'Connecting...');
+            
+            if (!('WebSocket' in window)) {
+                log('ERROR: WebSocket not supported in this browser!', 'error');
+                updateStatus('error', 'WebSocket Not Supported');
+                return;
+            }
+            
+            try {
+                log('Creating WebSocket instance...', 'info');
+                ws = new WebSocket(url);
+                
+                log(`WebSocket readyState: ${ws.readyState} (0=CONNECTING, 1=OPEN, 2=CLOSING, 3=CLOSED)`, 'info');
+                
+                ws.binaryType = 'arraybuffer';
+                
+                ws.onopen = function(event) {
+                    log('>>> WebSocket onopen triggered!', 'success');
+                    log(`ReadyState: ${ws.readyState}`, 'info');
+                    updateStatus('connected', 'Connected');
+                    document.getElementById('btnConnect').disabled = true;
+                    document.getElementById('btnDisconnect').disabled = false;
+                    document.getElementById('btnSend').disabled = false;
+                };
+                
+                ws.onclose = function(event) {
+                    log(`>>> WebSocket onclose triggered!`, 'warn');
+                    log(`  Code: ${event.code}`, 'warn');
+                    log(`  Reason: ${event.reason || '(empty)'}`, 'warn');
+                    log(`  Clean: ${event.wasClean}`, 'warn');
+                    updateStatus('disconnected', 'Disconnected');
+                    resetButtons();
+                };
+                
+                ws.onerror = function(event) {
+                    log('>>> WebSocket onerror triggered!', 'error');
+                    log('  Event type: ' + event.type, 'error');
+                    log('  ReadyState: ' + ws.readyState, 'error');
+                    log('  Check browser console (F12) for more details', 'error');
+                    updateStatus('error', 'Connection Error');
+                };
+                
+                ws.onmessage = function(event) {
+                    recvCount++;
+                    if (typeof event.data === 'string') {
+                        log(`Received #${recvCount} (text, ${event.data.length} chars)`, 'recv', event.data);
+                    }
+
+                    else if(event.data instanceof ArrayBuffer) {
+                         const data = new TextDecoder().decode(event.data);
+                        log(`Received #${recvCount} (binary, ${data.length} bytes)`, 'recv');
+                          
+                        
+                    }
+                    
+                    
+                };
+                
+                log('WebSocket event handlers attached, waiting for connection...', 'info');
+                
+            } catch (e) {
+                log(`EXCEPTION: ${e.name}: ${e.message}`, 'error');
+                log(`Stack: ${e.stack}`, 'error');
+                updateStatus('error', 'Connection Failed');
+            }
+        }
+
+        function disconnect() {
+            if (ws) {
+                log('Closing WebSocket connection...', 'info');
+                ws.close(1000, 'User disconnect');
+                ws = null;
+            }
+            updateStatus('disconnected', 'Disconnected');
+            resetButtons();
+        }
+
+        function resetButtons() {
+            document.getElementById('btnConnect').disabled = false;
+            document.getElementById('btnDisconnect').disabled = true;
+            document.getElementById('btnSend').disabled = true;
+        }
+
+        function sendData() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                log('Not connected! ReadyState: ' + (ws ? ws.readyState : 'null'), 'error');
+                return;
+            }
+            
+            const input = document.getElementById('sendData').value;
+            const mode = document.getElementById('sendMode').value;
+            let data;
+            
+            if (mode === 'hex') {
+                data = new TextEncoder().encode(input);
+            } else {
+                data = input; // Send as text
+            }
+            
+            sendCount++;
+            ws.send(data);
+            log(`Sent #${sendCount} (${data.length} bytes)`, 'send', data);
+        }
+
+        function sendTDSPrelogin() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                log('Not connected! ReadyState: ' + (ws ? ws.readyState : 'null'), 'error');
+                return;
+            }
+            
+            const prelogin = new Uint8Array([
+                0x12, 0x01, 0x00, 0x24, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x06, 0x00, 0x06,
+                0x01, 0x00, 0x0C, 0x00, 0x01,
+                0xFF,
+                0x0F, 0x00, 0x07, 0xD0, 0x00, 0x00,
+                0x00
+            ]);
+            
+            sendCount++;
+            ws.send(prelogin);
+            log(`Sent TDS Prelogin #${sendCount} (${prelogin.length} bytes)`, 'send', prelogin);
+        }
+
+        function clearLog() {
+            document.getElementById('logContainer').innerHTML = '';
+            recvCount = 0;
+            sendCount = 0;
+        }
+
+        log('Page loaded. Click Connect to start.', 'info');
+        log(`WebSocket API available: ${'WebSocket' in window}`, 'info');
+    </script>
+</body>
+</html>

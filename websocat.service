@@ -1,0 +1,47 @@
+[Unit]
+Description=Websocat Multi-port WebSocket Server
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nobody
+Group=nogroup
+
+# 工作目录
+WorkingDirectory=/var/lib/websocat
+
+# 启动命令
+ExecStart=/usr/local/bin/websocat -f /etc/websocat/config.cfg
+
+# 重启策略
+Restart=on-failure
+RestartSec=5s
+
+# 环境变量
+Environment="RUST_LOG=info"
+Environment="WEBSOCAT_LOG=1"
+
+# 安全设置
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/log/websocat
+
+# 资源限制
+LimitNOFILE=65536
+LimitNPROC=512
+
+# 标准输出和错误输出
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=websocat
+
+# 优雅关闭
+TimeoutStopSec=30
+KillMode=mixed
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target
